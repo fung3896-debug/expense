@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>姿势角度量测</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:#0b0f14;color:#e8eef5;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC",sans-serif}
+body{padding:env(safe-area-inset-top) 10px calc(env(safe-area-inset-bottom) + 16px)}
+h1{font-size:17px;margin:10px 2px 8px;font-weight:600}
+.stage{position:relative;width:100%;height:60vh;background:#000;border-radius:12px;overflow:hidden}
+.stage video,.stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.badge{position:absolute;left:8px;top:8px;padding:4px 9px;border-radius:999px;font-size:13px;background:#000a;z-index:2;color:#8a9bb0}
+.badge.good{color:#4ade80}.badge.warn{color:#facc15}.badge.bad{color:#f87171}
+.row{display:flex;gap:8px;margin-top:8px}
+button,select,label.btn{flex:1 1 0;min-width:0;padding:11px 6px;border-radius:10px;border:1px solid #2a3644;background:#18212c;color:#e8eef5;font-size:15px;text-align:center}
+button.primary{background:#0e9aa7;border-color:#0e9aa7;color:#fff;font-weight:600}
+table{width:100%;border-collapse:collapse;margin-top:10px;font-size:14px}
+th,td{padding:7px 4px;text-align:center;border-bottom:1px solid #1f2a36}
+th{color:#8a9bb0;font-weight:500;font-size:13px}
+td.n{text-align:left;line-height:1.3}
+td.n small{color:#6d7d90;font-size:11px}
+td.cur{font-size:22px;font-weight:700;color:#22e5e5}
+#status{margin-top:8px;font-size:13px;color:#8a9bb0;min-height:18px}
+.note{margin-top:10px;font-size:12px;color:#6d7d90;line-height:1.7}
+#fileCtl{display:none;align-items:center;gap:8px;margin-top:8px}
+#fileCtl button{flex:0 0 64px}
+#fileCtl input{flex:1}
+input[type=file]{display:none}
+</style>
+</head>
+<body>
+<h1>姿势角度量测</h1>
+
+<div class="stage">
+  <video id="v" playsinline muted></video>
+  <canvas id="c"></canvas>
+  <div id="tilt" class="badge">手机倾斜：未启用</div>
+</div>
+
+<div id="fileCtl">
+  <button id="playBtn">⏸</button>
+  <input id="seek" type="range" min="0" max="1000" value="0">
+</div>
+
+<div class="row">
+  <button id="startBtn" class="primary">开启摄像头</button>
+  <button id="flipBtn">前/后镜头</button>
+</div>
+<div class="row">
+  <label class="btn" for="file">选视频文件</label>
+  <input id="file" type="file" accept="video/*">
+  <button id="shot">存截图</button>
+  <button id="reset">清零</button>
+</div>
+<div class="row">
+  <select id="side">
+    <option value="auto">侧别：自动</option>
+    <option value="0">左侧</option>
+    <option value="1">右侧</option>
+  </select>
+  <select id="model">
+    <option value="lite">模型：轻量（快）</option>
+    <option value="full">模型：标准（准）</option>
+  </select>
+</div>
+
+<div id="status">点「开启摄像头」开始</div>
+
+<table>
+  <thead><tr><th style="text-align:left">关节</th><th>现在</th><th>最小</th><th>最大</th></tr></thead>
+  <tbody>
+    <tr><td class="n">H 髋<br><small>肩-髋-膝</small></td><td id="cur_H" class="cur">--</td><td id="min_H">--</td><td id="max_H">--</td></tr>
+    <tr><td class="n">K 膝<br><small>髋-膝-踝</small></td><td id="cur_K" class="cur">--</td><td id="min_K">--</td><td id="max_K">--</td></tr>
+    <tr><td class="n">A 踝<br><small>膝-踝-脚尖</small></td><td id="cur_A" class="cur">--</td><td id="min_A">--</td><td id="max_A">--</td></tr>
+    <tr><td class="n">T 躯干<br><small>与竖直线夹角</small></td><td id="cur_T" class="cur">--</td><td id="min_T">--</td><td id="max_T">--</td></tr>
+  </tbody>
+</table>
+
+<div class="note">
+  · 这是画面里的 2D 角度：请从正侧面拍，手机竖直、镜头水平，左上角倾斜数字越接近 0° 越准。<br>
+  · 全身（至少肩、髋、膝、踝）要入镜，光线要够。<br>
+  · 「最小/最大」是清零后的记录，量深蹲时看最小的膝角和髋角即可。<br>
+  · 摄像头需要 https 网址（GitHub Pages 符合）并允许权限。画面只在手机本地处理，不上传。
+</div>
+
+<script type="module">
+import { PoseLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+const MODELS = {
+  lite: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+  full: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task"
+};
+const NAMES = ["H", "K", "A", "T"];
+
+const $ = id => document.getElementById(id);
+const video = $("v"), cv = $("c"), ctx = cv.getContext("2d");
+
+let landmarker = null, modelKey = null;
+let stream = null, facing = "environment";
+let lastT = -1, lastRes = null;
+let smooth = {}, stats = {};
+let statusCache = "";
+
+function setStatus(t) {
+  if (t === statusCache) return;
+  statusCache = t;
+  $("status").textContent = t;
+}
+
+/* ---------- 模型 ---------- */
+async function ensureModel() {
+  const key = $("model").value;
+  if (landmarker && modelKey === key) return;
+  if (landmarker) { landmarker.close(); landmarker = null; }
+  setStatus("载入模型中…（首次需下载，请稍候）");
+  try {
+    const fs = await FilesetResolver.forVisionTasks(WASM);
+    const make = delegate => PoseLandmarker.createFromOptions(fs, {
+      baseOptions: { modelAssetPath: MODELS[key], delegate },
+      runningMode: "VIDEO",
+      numPoses: 1,
+      minPoseDetectionConfidence: 0.5,
+      minPosePresenceConfidence: 0.5,
+      minTrackingConfidence: 0.5
+    });
+    try { landmarker = await make("GPU"); }
+    catch (e) { landmarker = await make("CPU"); }
+    modelKey = key;
+    setStatus("就绪");
+  } catch (e) {
+    setStatus("模型载入失败：" + e.message + "（请检查网络）");
+  }
+}
+
+/* ---------- 摄像头 / 视频 ---------- */
+function stopCam() {
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+}
+
+async function startCam() {
+  stopCam();
+  $("fileCtl").style.display = "none";
+  video.removeAttribute("src");
+  video.loop = false;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false
+    });
+  } catch (e) {
+    setStatus("无法开启摄像头：" + e.message + "（需要 https 并允许权限）");
+    return;
+  }
+  video.srcObject = stream;
+  try { await video.play(); } catch (e) {}
+  lastT = -1; lastRes = null;
+  await ensureModel();
+}
+
+$("startBtn").onclick = () => { startTilt(); startCam(); };
+$("flipBtn").onclick = () => {
+  facing = facing === "user" ? "environment" : "user";
+  if (stream) startCam();
+};
+
+$("file").onchange = async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  stopCam();
+  video.srcObject = null;
+  video.src = URL.createObjectURL(f);
+  video.loop = true;
+  video.muted = true;
+  $("fileCtl").style.display = "flex";
+  lastT = -1; lastRes = null;
+  try { await video.play(); } catch (err) {}
+  await ensureModel();
+};
+
+$("playBtn").onclick = () => { video.paused ? video.play() : video.pause(); };
+video.addEventListener("play", () => { $("playBtn").textContent = "⏸"; });
+video.addEventListener("pause", () => { $("playBtn").textContent = "▶"; });
+video.addEventListener("timeupdate", () => {
+  if (video.duration && isFinite(video.duration)) $("seek").value = (video.currentTime / video.duration) * 1000;
+});
+$("seek").oninput = () => {
+  if (video.duration && isFinite(video.duration)) video.currentTime = ($("seek").value / 1000) * video.duration;
+};
+
+$("model").onchange = () => ensureModel();
+$("reset").onclick = () => { smooth = {}; stats = {}; panel({}, false); };
+
+$("shot").onclick = () => {
+  if (!video.videoWidth) return;
+  const t = document.createElement("canvas");
+  t.width = cv.width; t.height = cv.height;
+  const x = t.getContext("2d");
+  x.drawImage(video, 0, 0, t.width, t.height);
+  x.drawImage(cv, 0, 0);
+  t.toBlob(b => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(b);
+    a.download = "pose_" + Date.now() + ".png";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }, "image/png");
+};
+
+/* ---------- 手机倾斜（用重力方向，不依赖横竖屏） ---------- */
+let tiltOn = false;
+async function startTilt() {
+  if (tiltOn) return;
+  try {
+    if (typeof DeviceMotionEvent !== "undefined" && DeviceMotionEvent.requestPermission) {
+      const r = await DeviceMotionEvent.requestPermission();
+      if (r !== "granted") return;
+    }
+    tiltOn = true;
+    window.addEventListener("devicemotion", e => {
+      const a = e.accelerationIncludingGravity;
+      if (!a || a.z == null) return;
+      const g = Math.hypot(a.x, a.y, a.z);
+      if (!g) return;
+      const p = Math.abs(Math.asin(Math.max(-1, Math.min(1, a.z / g))) * 180 / Math.PI);
+      const el = $("tilt");
+      el.textContent = "手机倾斜：" + p.toFixed(1) + "°";
+      el.className = "badge " + (p < 3 ? "good" : p < 6 ? "warn" : "bad");
+    });
+  } catch (e) {}
+}
+
+/* ---------- 角度计算 ---------- */
+function ang(a, b, c) {
+  const v1x = a.x - b.x, v1y = a.y - b.y, v2x = c.x - b.x, v2y = c.y - b.y;
+  const m = Math.hypot(v1x, v1y) * Math.hypot(v2x, v2y);
+  if (!m) return NaN;
+  const d = (v1x * v2x + v1y * v2y) / m;
+  return Math.acos(Math.max(-1, Math.min(1, d))) * 180 / Math.PI;
+}
+
+function sm(k, v) {
+  if (!isFinite(v)) return null;
+  const p = smooth[k];
+  smooth[k] = p == null ? v : p + 0.4 * (v - p);
+  return smooth[k];
+}
+
+function panel(vals, ok) {
+  for (const k of NAMES) {
+    $("cur_" + k).textContent = ok && vals[k] != null ? Math.round(vals[k]) + "°" : "--";
+    $("min_" + k).textContent = stats[k] ? Math.round(stats[k].min) + "°" : "--";
+    $("max_" + k).textContent = stats[k] ? Math.round(stats[k].max) + "°" : "--";
+  }
+}
+
+/* ---------- 绘制 ---------- */
+function label(text, x, y, s) {
+  ctx.font = "bold " + Math.round(34 * s) + "px -apple-system,sans-serif";
+  ctx.lineWidth = 6 * s;
+  ctx.strokeStyle = "#000";
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = "#fff";
+  ctx.fillText(text, x, y);
+}
+
+function draw(res) {
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  const lm = res && res.landmarks && res.landmarks[0];
+  if (!lm) {
+    if (landmarker) setStatus("没检测到人体：请让全身侧面入镜");
+    panel({}, false);
+    return;
+  }
+  const W = cv.width, H = cv.height, s = Math.max(W, H) / 900;
+
+  let o;
+  const sel = $("side").value;
+  if (sel === "auto") {
+    const vis = off => [11, 23, 25, 27].reduce((t, i) => t + (lm[i + off].visibility ?? 0), 0);
+    o = vis(1) > vis(0) ? 1 : 0;
+  } else {
+    o = parseInt(sel, 10);
+  }
+
+  const P = i => ({ x: lm[i].x * W, y: lm[i].y * H, v: lm[i].visibility ?? 1 });
+  const sh = P(11 + o), hp = P(23 + o), kn = P(25 + o), an = P(27 + o), ft = P(31 + o);
+  const ok = Math.min(sh.v, hp.v, kn.v, an.v) > 0.4;
+  setStatus(ok ? "量测中（" + (o ? "右" : "左") + "侧）" : "关节被遮挡或不清楚，请调整位置/光线");
+
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  ctx.strokeStyle = "#22e5e5";
+  ctx.lineWidth = 5 * s;
+  ctx.beginPath();
+  ctx.moveTo(sh.x, sh.y); ctx.lineTo(hp.x, hp.y); ctx.lineTo(kn.x, kn.y);
+  ctx.lineTo(an.x, an.y); ctx.lineTo(ft.x, ft.y);
+  ctx.stroke();
+  ctx.fillStyle = "#fff";
+  for (const p of [sh, hp, kn, an, ft]) {
+    ctx.beginPath(); ctx.arc(p.x, p.y, 7 * s, 0, Math.PI * 2); ctx.fill();
+  }
+
+  if (!ok) { panel({}, false); return; }
+
+  const up = { x: hp.x, y: hp.y - 100 };
+  const vals = {
+    H: sm("H", ang(sh, hp, kn)),
+    K: sm("K", ang(hp, kn, an)),
+    A: sm("A", ang(kn, an, ft)),
+    T: sm("T", ang(sh, hp, up))
+  };
+  for (const k of NAMES) {
+    if (vals[k] == null) continue;
+    const st = stats[k];
+    stats[k] = st ? { min: Math.min(st.min, vals[k]), max: Math.max(st.max, vals[k]) } : { min: vals[k], max: vals[k] };
+  }
+  const off = 16 * s;
+  if (vals.H != null) label("H " + Math.round(vals.H) + "°", hp.x + off, hp.y, s);
+  if (vals.K != null) label("K " + Math.round(vals.K) + "°", kn.x + off, kn.y, s);
+  if (vals.A != null) label("A " + Math.round(vals.A) + "°", an.x + off, an.y, s);
+  panel(vals, true);
+}
+
+/* ---------- 主循环 ---------- */
+function loop() {
+  requestAnimationFrame(loop);
+  if (!landmarker || video.readyState < 2 || !video.videoWidth) return;
+  if (cv.width !== video.videoWidth || cv.height !== video.videoHeight) {
+    cv.width = video.videoWidth; cv.height = video.videoHeight;
+  }
+  if (video.currentTime !== lastT) {
+    lastT = video.currentTime;
+    try { lastRes = landmarker.detectForVideo(video, performance.now()); } catch (e) {}
+  }
+  draw(lastRes);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
